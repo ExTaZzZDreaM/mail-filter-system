@@ -7,9 +7,12 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"mime/quotedprintable"
 	"net/mail"
 	"strings"
 	"time"
+
+	"golang.org/x/text/encoding/htmlindex"
 )
 
 const (
@@ -66,12 +69,10 @@ func Parse(r io.Reader) (email Email, err error) {
 		email.TextBody, email.HTMLBody, email.EmbeddedFiles, err = parseMultipartRelated(msg.Body, params["boundary"])
 	case contentTypeTextPlain:
 		fmt.Println("Processing text/plain")
-		message, _ := io.ReadAll(msg.Body)
-		email.TextBody = strings.TrimSuffix(string(message[:]), "\n")
+		email.TextBody, err = readText(msg.Body, msg.Header.Get("Content-Transfer-Encoding"), params["charset"])
 	case contentTypeTextHtml:
 		fmt.Println("Processing text/html")
-		message, _ := io.ReadAll(msg.Body)
-		email.HTMLBody = strings.TrimSuffix(string(message[:]), "\n")
+		email.HTMLBody, err = readText(msg.Body, msg.Header.Get("Content-Transfer-Encoding"), params["charset"])
 	default:
 		fmt.Printf("Processing default content type: %s\n", contentType)
 		email.Content, err = decodeContent(msg.Body, msg.Header.Get("Content-Transfer-Encoding"))
@@ -102,37 +103,53 @@ func parseMultipartMixed(msg io.Reader, boundary string) (textBody, htmlBody str
 		}
 		fmt.Printf("Part %d Content-Type: %s, Params: %v\n", i, contentType, params)
 
+		// A part with a filename or "Content-Disposition: attachment" is an
+		// attachment even when its type is text/plain or text/html.
+		if isAttachment(part) && !strings.HasPrefix(contentType, "multipart/") {
+			at, err := decodeAttachment(part)
+			if err != nil {
+				fmt.Printf("Error decoding attachment part %d: %v\n", i, err)
+				return textBody, htmlBody, attachments, embeddedFiles, err
+			}
+			attachments = append(attachments, at)
+			continue
+		}
+
 		switch contentType {
 		case contentTypeMultipartAlternative:
 			fmt.Printf("Processing multipart/alternative in part %d\n", i)
-			textBody, htmlBody, embeddedFiles, err = parseMultipartAlternative(part, params["boundary"])
+			tb, hb, ef, err := parseMultipartAlternative(part, params["boundary"])
+			textBody, htmlBody = textBody+tb, htmlBody+hb
+			embeddedFiles = append(embeddedFiles, ef...)
 			if err != nil {
 				fmt.Printf("Error processing multipart/alternative part %d: %v\n", i, err)
 				return textBody, htmlBody, attachments, embeddedFiles, err
 			}
 		case contentTypeMultipartRelated:
 			fmt.Printf("Processing multipart/related in part %d\n", i)
-			textBody, htmlBody, embeddedFiles, err = parseMultipartRelated(part, params["boundary"])
+			tb, hb, ef, err := parseMultipartRelated(part, params["boundary"])
+			textBody, htmlBody = textBody+tb, htmlBody+hb
+			embeddedFiles = append(embeddedFiles, ef...)
 			if err != nil {
 				fmt.Printf("Error processing multipart/related part %d: %v\n", i, err)
 				return textBody, htmlBody, attachments, embeddedFiles, err
 			}
 		case contentTypeTextPlain:
 			fmt.Printf("Processing text/plain in part %d\n", i)
-			ppContent, err := io.ReadAll(part)
+			ppContent, err := readPartText(part, params["charset"])
 			if err != nil {
 				fmt.Printf("Error reading text/plain part %d: %v\n", i, err)
 				return textBody, htmlBody, attachments, embeddedFiles, err
 			}
-			textBody += strings.TrimSuffix(string(ppContent[:]), "\n")
+			textBody += ppContent
 		case contentTypeTextHtml:
 			fmt.Printf("Processing text/html in part %d\n", i)
-			ppContent, err := io.ReadAll(part)
+			ppContent, err := readPartText(part, params["charset"])
 			if err != nil {
 				fmt.Printf("Error reading text/html part %d: %v\n", i, err)
 				return textBody, htmlBody, attachments, embeddedFiles, err
 			}
-			htmlBody += strings.TrimSuffix(string(ppContent[:]), "\n")
+			htmlBody += ppContent
 		case contentTypeOctetStream:
 			fmt.Printf("Processing application/octet-stream in part %d\n", i)
 			if isAttachment(part) {
@@ -168,7 +185,37 @@ func parseMultipartMixed(msg io.Reader, boundary string) (textBody, htmlBody str
 }
 
 func isAttachment(part *multipart.Part) bool {
-	return part.FileName() != ""
+	if part.FileName() != "" {
+		return true
+	}
+	disposition, _, _ := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
+	return disposition == "attachment"
+}
+
+// readPartText reads a text part of a multipart message.
+func readPartText(part *multipart.Part, charset string) (string, error) {
+	return readText(part, part.Header.Get("Content-Transfer-Encoding"), charset)
+}
+
+// readText undoes the Content-Transfer-Encoding of a text body and converts
+// it from its charset to UTF-8. An unknown charset leaves the bytes as-is.
+func readText(r io.Reader, encoding, charset string) (string, error) {
+	decoded, err := decodeContent(r, encoding)
+	if err != nil {
+		return "", err
+	}
+	data, err := io.ReadAll(decoded)
+	if err != nil {
+		return "", err
+	}
+	if cs := strings.ToLower(strings.TrimSpace(charset)); cs != "" && cs != "utf-8" && cs != "us-ascii" {
+		if enc, err := htmlindex.Get(cs); err == nil {
+			if utf8Data, err := enc.NewDecoder().Bytes(data); err == nil {
+				data = utf8Data
+			}
+		}
+	}
+	return strings.TrimRight(string(data), "\r\n"), nil
 }
 
 func parseContentType(contentTypeHeader string) (contentType string, params map[string]string, err error) {
@@ -198,19 +245,19 @@ func parseMultipartRelated(msg io.Reader, boundary string) (textBody, htmlBody s
 
 		switch contentType {
 		case contentTypeTextPlain:
-			ppContent, err := io.ReadAll(part)
+			ppContent, err := readPartText(part, params["charset"])
 			if err != nil {
 				return textBody, htmlBody, embeddedFiles, err
 			}
 
-			textBody += strings.TrimSuffix(string(ppContent[:]), "\n")
+			textBody += ppContent
 		case contentTypeTextHtml:
-			ppContent, err := io.ReadAll(part)
+			ppContent, err := readPartText(part, params["charset"])
 			if err != nil {
 				return textBody, htmlBody, embeddedFiles, err
 			}
 
-			htmlBody += strings.TrimSuffix(string(ppContent[:]), "\n")
+			htmlBody += ppContent
 		case contentTypeMultipartAlternative:
 			tb, hb, ef, err := parseMultipartAlternative(part, params["boundary"])
 			if err != nil {
@@ -255,19 +302,19 @@ func parseMultipartAlternative(msg io.Reader, boundary string) (textBody, htmlBo
 
 		switch contentType {
 		case contentTypeTextPlain:
-			ppContent, err := io.ReadAll(part)
+			ppContent, err := readPartText(part, params["charset"])
 			if err != nil {
 				return textBody, htmlBody, embeddedFiles, err
 			}
 
-			textBody += strings.TrimSuffix(string(ppContent[:]), "\n")
+			textBody += ppContent
 		case contentTypeTextHtml:
-			ppContent, err := io.ReadAll(part)
+			ppContent, err := readPartText(part, params["charset"])
 			if err != nil {
 				return textBody, htmlBody, embeddedFiles, err
 			}
 
-			htmlBody += strings.TrimSuffix(string(ppContent[:]), "\n")
+			htmlBody += ppContent
 		case contentTypeMultipartRelated:
 			tb, hb, ef, err := parseMultipartRelated(part, params["boundary"])
 			if err != nil {
@@ -345,18 +392,21 @@ func decodeAttachment(part *multipart.Part) (at Attachment, err error) {
 }
 
 func decodeContent(content io.Reader, encoding string) (io.Reader, error) {
-	switch strings.ToLower(encoding) {
+	switch strings.ToLower(strings.TrimSpace(encoding)) {
 	case "base64":
 		decoded := base64.NewDecoder(base64.StdEncoding, content)
 		b, err := io.ReadAll(decoded)
 		if err != nil {
 			return nil, fmt.Errorf("base64 decoding failed: %v", err)
 		}
-		if len(b) == 0 {
-			return nil, fmt.Errorf("base64 decoding resulted in empty data")
+		return bytes.NewReader(b), nil
+	case "quoted-printable":
+		b, err := io.ReadAll(quotedprintable.NewReader(content))
+		if err != nil {
+			return nil, fmt.Errorf("quoted-printable decoding failed: %v", err)
 		}
 		return bytes.NewReader(b), nil
-	case "7bit", "8bit", "":
+	case "7bit", "8bit", "binary", "":
 		dd, err := io.ReadAll(content)
 		if err != nil {
 			return nil, fmt.Errorf("reading %s content failed: %v", encoding, err)
@@ -417,25 +467,38 @@ func decodeHeaderMime(header mail.Header) (mail.Header, error) {
 	return mail.Header(parsedHeader), nil
 }
 
-func decodeMimeSentence(s string) string {
-	result := []string{}
-	ss := strings.Split(s, " ")
-
-	for _, word := range ss {
-		dec := new(mime.WordDecoder)
-		w, err := dec.Decode(word)
+// wordDecoder decodes RFC 2047 encoded-words in any charset x/text knows,
+// e.g. windows-1251 and koi8-r.
+var wordDecoder = &mime.WordDecoder{
+	CharsetReader: func(charset string, input io.Reader) (io.Reader, error) {
+		enc, err := htmlindex.Get(charset)
 		if err != nil {
-			if len(result) == 0 {
-				w = word
-			} else {
-				w = " " + word
-			}
+			return nil, err
 		}
+		return enc.NewDecoder().Reader(input), nil
+	},
+}
 
-		result = append(result, w)
+var addressParser = &mail.AddressParser{WordDecoder: wordDecoder}
+
+func decodeMimeSentence(s string) string {
+	decoded, err := wordDecoder.DecodeHeader(s)
+	if err != nil {
+		return s
 	}
+	return decoded
+}
 
-	return strings.Join(result, "")
+// FormatAddress renders an address as `"Name" <addr>` without re-encoding
+// a non-ASCII display name, unlike mail.Address.String.
+func FormatAddress(a *mail.Address) string {
+	if a == nil {
+		return ""
+	}
+	if a.Name == "" {
+		return "<" + a.Address + ">"
+	}
+	return fmt.Sprintf("%q <%s>", a.Name, a.Address)
 }
 
 type headerParser struct {
@@ -449,7 +512,7 @@ func (hp headerParser) parseAddress(s string) (ma *mail.Address) {
 	}
 
 	if strings.Trim(s, " \n") != "" {
-		ma, hp.err = mail.ParseAddress(s)
+		ma, hp.err = addressParser.Parse(s)
 
 		return ma
 	}
@@ -463,7 +526,7 @@ func (hp headerParser) parseAddressList(s string) (ma []*mail.Address) {
 	}
 
 	if strings.Trim(s, " \n") != "" {
-		ma, hp.err = mail.ParseAddressList(s)
+		ma, hp.err = addressParser.ParseList(s)
 		return
 	}
 

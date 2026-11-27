@@ -63,44 +63,44 @@ func NewSMTPServer(s *mailService.MailService, tc *tls.Config, addr, domain, mai
 				mm.Date = time.Now()
 			}
 			if m.Sender != nil {
-				mm.Sender = m.Sender.String()
+				mm.Sender = utils.FormatAddress(m.Sender)
 			}
 			if m.ResentSender != nil {
-				mm.ResentSender = m.ResentSender.String()
+				mm.ResentSender = utils.FormatAddress(m.ResentSender)
 			}
 			for _, i := range m.From {
-				mm.From = i.String()
+				mm.From = utils.FormatAddress(i)
 				mm.FromAddress = i.Address
 				break
 			}
 			for _, i := range m.ResentTo {
-				mm.ResentTo = append(mm.ResentTo, i.String())
+				mm.ResentTo = append(mm.ResentTo, utils.FormatAddress(i))
 			}
 			if !m.ResentDate.IsZero() {
 				mm.ResentDate = &m.ResentDate
 			}
 			for _, i := range m.To {
-				mm.To = i.String()
+				mm.To = utils.FormatAddress(i)
 				break
 			}
 			for _, i := range m.Cc {
-				mm.Cc = i.String()
+				mm.Cc = utils.FormatAddress(i)
 				break
 			}
 			for _, i := range m.Bcc {
-				mm.Bcc = i.String()
+				mm.Bcc = utils.FormatAddress(i)
 			}
 			for _, i := range m.ResentFrom {
-				mm.ResentFrom = append(mm.ResentFrom, i.String())
+				mm.ResentFrom = append(mm.ResentFrom, utils.FormatAddress(i))
 			}
 			for _, i := range m.ResentTo {
-				mm.ResentTo = append(mm.ResentTo, i.String())
+				mm.ResentTo = append(mm.ResentTo, utils.FormatAddress(i))
 			}
 			for _, i := range m.ResentCc {
-				mm.ResentCc = append(mm.ResentCc, i.String())
+				mm.ResentCc = append(mm.ResentCc, utils.FormatAddress(i))
 			}
 			for _, i := range m.ResentBcc {
-				mm.ResentBcc = append(mm.ResentBcc, i.String())
+				mm.ResentBcc = append(mm.ResentBcc, utils.FormatAddress(i))
 			}
 			for _, a := range m.Attachments {
 				data, err := io.ReadAll(a.Data)

@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "backend",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": ["-NoProfile", "-Command", "Set-Location backend; $env:TRUSTED_NETWORKS='127.0.0.0/8,::1/128'; go run ./cmd"],
+      "port": 8080
+    },
+    {
+      "name": "frontend",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": ["-NoProfile", "-Command", "Set-Location frontend; $env:BROWSER='none'; npm start"],
+      "port": 3000
+    }
+  ]
+}
